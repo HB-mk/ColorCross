@@ -1,9 +1,9 @@
-
 #include <3ds.h>
 #include <stdio.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
+#include <stdlib.h>
 
 #define BOARD 5
 #define COLORS 6
@@ -17,56 +17,65 @@
 #define DOWN 2
 #define LEFT 3
 
-#define C_RED 41
-#define C_GREEN 42
-#define C_YELLOW 43
-#define C_BLUE 44
-#define C_PURPLE 45
-#define C_CYAN 46
+static const int dx[DIRECTIONS] = { 0, 1, 0, -1 };
+static const int dy[DIRECTIONS] = { -1, 0, 1, 0 };
 
-static const int colorCodes[COLORS] = {
-    C_RED, C_GREEN, C_YELLOW,
-    C_BLUE, C_PURPLE, C_CYAN
+static const char *colorNames[COLORS] = {
+    "ROOD", "GROEN", "GEEL",
+    "BLAUW", "PAARS", "CYAAN"
 };
 
-static const int dx[4] = {0, 1, 0, -1};
-static const int dy[4] = {-1, 0, 1, 0};
+static const char colorLetters[COLORS] = {
+    'R', 'G', 'Y', 'B', 'P', 'C'
+};
 
 static PrintConsole topConsole;
 static PrintConsole bottomConsole;
 
-static uint32_t rngState = 1;
-
 static int boardColors[BOARD][BOARD];
 static bool removed[BOARD][BOARD];
-static bool used[CROSSES][DIRECTIONS];
 
-static int routeTokens[MOVES];
-static int routeX[MOVES + 1];
-static int routeY[MOVES + 1];
 static int buttonColors[CROSSES][DIRECTIONS];
+static int routeTokens[MOVES];
 
 static int playerX;
 static int playerY;
-static int currentLevel = 1;
-static int moveCount = 0;
-static int mistakes = 0;
 
-static bool completed = false;
-static char message[64] = "Kies een richting.";
+static int moveCount;
+static int mistakes;
+static int currentLevel;
+
+static bool completed;
+static bool redraw;
+
+static char message[100];
+
+static uint32_t rngState = 1;
+
+/* -------------------------------------------------- */
+/* RANDOM                                               */
+/* -------------------------------------------------- */
 
 static uint32_t randomNumber(void)
 {
     rngState ^= rngState << 13;
     rngState ^= rngState >> 17;
     rngState ^= rngState << 5;
+
     return rngState;
 }
 
 static int randomRange(int max)
 {
+    if (max <= 0)
+        return 0;
+
     return (int)(randomNumber() % (uint32_t)max);
 }
+
+/* -------------------------------------------------- */
+/* GAME HELPERS                                         */
+/* -------------------------------------------------- */
 
 static bool insideBoard(int x, int y)
 {
@@ -74,70 +83,21 @@ static bool insideBoard(int x, int y)
            y >= 0 && y < BOARD;
 }
 
-static bool visited[BOARD][BOARD];
-
-static bool generatePath(int step)
+static char colorLetter(int color)
 {
-    if (step == MOVES)
-        return true;
+    if (color < 0 || color >= COLORS)
+        return '?';
 
-    int choices[MOVES];
-    int count = 0;
-
-    for (int i = 0; i < MOVES; i++)
-    {
-        bool alreadyUsed = false;
-
-        for (int j = 0; j < step; j++)
-            if (routeTokens[j] == i)
-                alreadyUsed = true;
-
-        if (!alreadyUsed)
-            choices[count++] = i;
-    }
-
-    for (int i = count - 1; i > 0; i--)
-    {
-        int j = randomRange(i + 1);
-        int temp = choices[i];
-        choices[i] = choices[j];
-        choices[j] = temp;
-    }
-
-    int x = routeX[step];
-    int y = routeY[step];
-
-    for (int i = 0; i < count; i++)
-    {
-        int token = choices[i];
-        int direction = token % DIRECTIONS;
-
-        int nx = x + dx[direction];
-        int ny = y + dy[direction];
-
-        if (!insideBoard(nx, ny) || visited[ny][nx])
-            continue;
-
-        routeTokens[step] = token;
-        routeX[step + 1] = nx;
-        routeY[step + 1] = ny;
-
-        visited[ny][nx] = true;
-
-        if (generatePath(step + 1))
-            return true;
-
-        visited[ny][nx] = false;
-    }
-
-    return false;
+    return colorLetters[color];
 }
+
+/* -------------------------------------------------- */
+/* LEVEL GENERATION                                     */
+/* -------------------------------------------------- */
 
 static void generateLevel(void)
 {
-    memset(visited, 0, sizeof(visited));
     memset(removed, 0, sizeof(removed));
-    memset(used, 0, sizeof(used));
 
     rngState = 0xA341316Cu ^
                ((uint32_t)currentLevel * 2654435761u);
@@ -145,25 +105,65 @@ static void generateLevel(void)
     if (rngState == 0)
         rngState = 1;
 
+    /* Fill the board with random colors. */
+
     for (int y = 0; y < BOARD; y++)
-        for (int x = 0; x < BOARD; x++)
-            boardColors[y][x] = randomRange(COLORS);
-
-    routeX[0] = 2;
-    routeY[0] = 2;
-    visited[2][2] = true;
-
-    while (!generatePath(0))
     {
-        memset(visited, 0, sizeof(visited));
-        routeX[0] = 2;
-        routeY[0] = 2;
-        visited[2][2] = true;
+        for (int x = 0; x < BOARD; x++)
+        {
+            boardColors[y][x] = randomRange(COLORS);
+        }
     }
+
+    /*
+       Fixed route around the outside of the board:
+
+       (1,1) -> right -> right -> right
+       down -> down -> down
+       left -> left -> left
+       up -> up -> up
+
+       Every direction is used three times.
+    */
+
+    const int directions[MOVES] = {
+        RIGHT, RIGHT, RIGHT,
+        DOWN, DOWN, DOWN,
+        LEFT, LEFT, LEFT,
+        UP, UP, UP
+    };
+
+    int routeX[MOVES + 1];
+    int routeY[MOVES + 1];
+
+    routeX[0] = 1;
+    routeY[0] = 1;
+
+    /* Build the route and assign the twelve buttons. */
+
+    for (int i = 0; i < MOVES; i++)
+    {
+        int direction = directions[i];
+
+        int cross = i % CROSSES;
+
+        int token = cross * DIRECTIONS + direction;
+
+        routeTokens[i] = token;
+
+        routeX[i + 1] = routeX[i] + dx[direction];
+        routeY[i + 1] = routeY[i] + dy[direction];
+    }
+
+    /*
+       Give each destination tile a color.
+       The matching button receives the same color.
+    */
 
     for (int i = 0; i < MOVES; i++)
     {
         int token = routeTokens[i];
+
         int cross = token / DIRECTIONS;
         int direction = token % DIRECTIONS;
 
@@ -172,8 +172,11 @@ static void generateLevel(void)
 
         int color = randomRange(COLORS);
 
-        boardColors[y][x] = color;
-        buttonColors[cross][direction] = color;
+        if (insideBoard(x, y))
+        {
+            boardColors[y][x] = color;
+            buttonColors[cross][direction] = color;
+        }
     }
 
     playerX = routeX[0];
@@ -183,155 +186,43 @@ static void generateLevel(void)
     mistakes = 0;
     completed = false;
 
-    strcpy(message, "Volg de kleuren en gebruik alle richtingen!");
+    strcpy(
+        message,
+        "Volg de kleuren en gebruik alle richtingen!"
+    );
+
+    redraw = true;
 }
 
-static void resetGame(void)
-{
-    generateLevel();
-}
-
-static void moveCursor(int row, int col)
-{
-    printf("\x1b[%d;%dH", row, col);
-}
-
-static void drawTile(int x, int y)
-{
-    int row = 7 + y * 3;
-    int col = 17 + x * 5;
-
-    moveCursor(row, col);
-
-    if (removed[y][x])
-    {
-        printf("     ");
-    }
-    else if (x == playerX && y == playerY)
-    {
-        printf("\x1b[47;30m  P  \x1b[0m");
-    }
-    else
-    {
-        printf("\x1b[%dm     \x1b[0m",
-               colorCodes[boardColors[y][x]]);
-    }
-}
-
-static void drawTopScreen(void)
-{
-    consoleSelect(&topConsole);
-    printf("\x1b[2J\x1b[?25l");
-
-    moveCursor(2, 18);
-    printf("\x1b[1;36mCOLOR CROSS\x1b[0m");
-
-    moveCursor(4, 17);
-    printf("LEVEL %03d / %03d", currentLevel, LEVELS);
-
-    moveCursor(5, 15);
-    printf("VOORTGANG: %02d / %02d", moveCount, MOVES);
-
-    for (int y = 0; y < BOARD; y++)
-        for (int x = 0; x < BOARD; x++)
-            drawTile(x, y);
-
-    moveCursor(24, 15);
-    printf("FOUTEN: %d", mistakes);
-
-    if (completed)
-    {
-        moveCursor(26, 13);
-        printf("\x1b[1;32mLEVEL VOLTOOID!\x1b[0m");
-
-        moveCursor(28, 10);
-        printf("DRUK OP A VOOR HET VOLGENDE LEVEL");
-    }
-    else
-    {
-        moveCursor(27, 15);
-        printf("P = SPELER");
-    }
-}
-
-static void drawButton(
-    int row,
-    int col,
-    int color,
-    bool disabled,
-    const char *label
-)
-{
-    moveCursor(row, col);
-
-    if (disabled)
-        printf("\x1b[47;30m  X  \x1b[0m");
-    else
-        printf("\x1b[%dm %s \x1b[0m",
-               colorCodes[color], label);
-}
-
-static void drawBottomScreen(void)
-{
-    consoleSelect(&bottomConsole);
-    printf("\x1b[2J\x1b[?25l");
-
-    moveCursor(2, 16);
-    printf("KIES JE KRUIS");
-
-    for (int c = 0; c < CROSSES; c++)
-    {
-        int center = 9 + c * 15;
-
-        moveCursor(4, center - 3);
-        printf("KRUIS %d", c + 1);
-
-        drawButton(
-            7, center - 2,
-            buttonColors[c][UP],
-            used[c][UP], "UP"
-        );
-
-        drawButton(
-            13, center + 2,
-            buttonColors[c][RIGHT],
-            used[c][RIGHT], "RIGHT"
-        );
-
-        drawButton(
-            19, center - 2,
-            buttonColors[c][DOWN],
-            used[c][DOWN], "DOWN"
-        );
-
-        drawButton(
-            13, center - 6,
-            buttonColors[c][LEFT],
-            used[c][LEFT], "LEFT"
-        );
-    }
-
-    moveCursor(23, 2);
-    printf("----------------------------------------------");
-
-    moveCursor(25, 2);
-    printf("%.45s", message);
-
-    moveCursor(28, 2);
-    printf("START: OPNIEUW   B: TERUG");
-}
+/* -------------------------------------------------- */
+/* MOVEMENT                                             */
+/* -------------------------------------------------- */
 
 static void makeMove(int cross, int direction)
 {
-    if (completed || used[cross][direction])
+    if (completed)
         return;
 
-    int expected = routeTokens[moveCount];
+    if (cross < 0 || cross >= CROSSES)
+        return;
 
-    if (expected != cross * DIRECTIONS + direction)
+    if (direction < 0 || direction >= DIRECTIONS)
+        return;
+
+    int expectedToken = routeTokens[moveCount];
+
+    int selectedToken =
+        cross * DIRECTIONS + direction;
+
+    /* Only the expected button can be used. */
+
+    if (selectedToken != expectedToken)
     {
         mistakes++;
-        strcpy(message, "Niet de juiste richting. Probeer opnieuw!");
+
+        strcpy(message, "Verkeerde richting!");
+
+        redraw = true;
         return;
     }
 
@@ -340,67 +231,239 @@ static void makeMove(int cross, int direction)
 
     if (!insideBoard(nx, ny))
     {
-        strcpy(message, "Ongeldige beweging!");
+        mistakes++;
+
+        strcpy(message, "Je kunt daar niet heen!");
+
+        redraw = true;
         return;
     }
 
-    if (boardColors[ny][nx] != buttonColors[cross][direction])
+    int selectedColor = buttonColors[cross][direction];
+    int tileColor = boardColors[ny][nx];
+
+    /* The button color must match the next tile. */
+
+    if (selectedColor != tileColor)
     {
         mistakes++;
-        strcpy(message, "De kleur komt niet overeen!");
+
+        strcpy(message, "De kleur klopt niet!");
+
+        redraw = true;
         return;
     }
 
+    /* Remove the tile we are leaving. */
+
     removed[playerY][playerX] = true;
-    used[cross][direction] = true;
+
+    /* Move the player. */
 
     playerX = nx;
     playerY = ny;
 
     moveCount++;
 
-    if (moveCount == MOVES)
+    if (moveCount >= MOVES)
     {
         completed = true;
-        strcpy(message, "Geweldig! Alle 12 richtingen gebruikt!");
+
+        /*
+           The route returns to its starting tile.
+           Restore that tile so the player is visible.
+        */
+
+        removed[playerY][playerX] = false;
+
+        strcpy(message, "LEVEL VOLTOOID! Druk op A.");
     }
     else
     {
-        strcpy(message, "Goed gedaan! Ga verder.");
+        strcpy(message, "Goed gedaan!");
+    }
+
+    redraw = true;
+}
+
+/* -------------------------------------------------- */
+/* TOP SCREEN                                           */
+/* -------------------------------------------------- */
+
+static void drawTopScreen(void)
+{
+    consoleSelect(&topConsole);
+    consoleClear();
+
+    printf("\n");
+    printf("          COLOR CROSS\n");
+    printf("       ----------------\n\n");
+
+    printf("  LEVEL: %d / %d\n", currentLevel, LEVELS);
+
+    printf(
+        "  VOORTGANG: %d / %d\n",
+        moveCount,
+        MOVES
+    );
+
+    printf("  FOUTEN: %d\n\n", mistakes);
+
+    printf("       SPEELBORD\n\n");
+
+    for (int y = 0; y < BOARD; y++)
+    {
+        printf("       ");
+
+        for (int x = 0; x < BOARD; x++)
+        {
+            if (x == playerX && y == playerY)
+            {
+                printf("[@]");
+            }
+            else if (removed[y][x])
+            {
+                printf("[ ]");
+            }
+            else
+            {
+                printf(
+                    "[%c]",
+                    colorLetter(boardColors[y][x])
+                );
+            }
+        }
+
+        printf("\n\n");
+    }
+
+    printf("\n");
+
+    if (completed)
+    {
+        printf("       LEVEL VOLTOOID!\n");
+        printf("       Druk op A voor\n");
+        printf("       het volgende level.\n");
+    }
+    else
+    {
+        printf("       @ = JOUW SPELER\n");
+        printf("       R G Y B P C\n");
     }
 }
 
-static void handleTouch(touchPosition touch)
-{
-    int cross = touch.px / 106;
+/* -------------------------------------------------- */
+/* BOTTOM SCREEN                                        */
+/* -------------------------------------------------- */
 
-    if (cross < 0 || cross >= CROSSES)
+static void drawBottomScreen(void)
+{
+    consoleSelect(&bottomConsole);
+    consoleClear();
+
+    printf("\n");
+    printf("          BEDIENING\n");
+    printf("      ----------------\n\n");
+
+    for (int cross = 0; cross < CROSSES; cross++)
+    {
+        printf("        KRUIS %d\n", cross + 1);
+
+        printf(
+            "          [UP %c]\n",
+            colorLetter(buttonColors[cross][UP])
+        );
+
+        printf(
+            " [LEFT %c]     [RIGHT %c]\n",
+            colorLetter(buttonColors[cross][LEFT]),
+            colorLetter(buttonColors[cross][RIGHT])
+        );
+
+        printf(
+            "          [DOWN %c]\n\n",
+            colorLetter(buttonColors[cross][DOWN])
+        );
+    }
+
+    printf("------------------------------\n");
+
+    printf("%s\n", message);
+
+    printf("\n");
+
+    printf("Tik op een kruis en richting.\n");
+    printf("A = Volgend level\n");
+    printf("B = Opnieuw beginnen\n");
+}
+
+/* -------------------------------------------------- */
+/* TOUCHSCREEN                                          */
+/* -------------------------------------------------- */
+
+static void handleTouch(void)
+{
+    if (completed)
         return;
 
-    int localX = touch.px - cross * 106;
+    touchPosition touch;
+
+    hidTouchRead(&touch);
+
+    int x = touch.px;
     int y = touch.py;
 
-    int direction = -1;
-
-    if (y >= 35 && y < 85 &&
-        localX >= 25 && localX <= 80)
-        direction = UP;
-
-    else if (y >= 85 && y < 155)
+    if (x < 0 || x >= 320 ||
+        y < 0 || y >= 240)
     {
-        if (localX < 35)
+        return;
+    }
+
+    /* Select one of the three crosses. */
+
+    int cross = (x * CROSSES) / 320;
+
+    if (cross < 0)
+        cross = 0;
+
+    if (cross >= CROSSES)
+        cross = CROSSES - 1;
+
+    /*
+       Divide the touchscreen into four directions:
+
+       Top    = UP
+       Right  = RIGHT
+       Bottom = DOWN
+       Left   = LEFT
+    */
+
+    int direction;
+
+    if (y < 80)
+    {
+        direction = UP;
+    }
+    else if (y >= 160)
+    {
+        direction = DOWN;
+    }
+    else
+    {
+        int localX = x % (320 / CROSSES);
+
+        if (localX < (320 / CROSSES) / 2)
             direction = LEFT;
-        else if (localX > 70)
+        else
             direction = RIGHT;
     }
 
-    else if (y >= 155 && y < 215 &&
-             localX >= 25 && localX <= 80)
-        direction = DOWN;
-
-    if (direction >= 0)
-        makeMove(cross, direction);
+    makeMove(cross, direction);
 }
+
+/* -------------------------------------------------- */
+/* MAIN                                                 */
+/* -------------------------------------------------- */
 
 int main(void)
 {
@@ -409,48 +472,41 @@ int main(void)
     consoleInit(GFX_TOP, &topConsole);
     consoleInit(GFX_BOTTOM, &bottomConsole);
 
-    resetGame();
+    currentLevel = 1;
 
-    consoleSelect(&topConsole);
-    printf("\x1b[?25l");
-
-    consoleSelect(&bottomConsole);
-    printf("\x1b[?25l");
-
-    bool redraw = true;
+    resetGame:
+    generateLevel();
 
     while (aptMainLoop())
     {
         hidScanInput();
 
-        u32 keys = hidKeysDown();
+        u32 keysDown = hidKeysDown();
 
-        if (keys & KEY_B)
+        if (keysDown & KEY_START)
             break;
 
-        if (keys & KEY_START)
+        if (keysDown & KEY_B)
         {
-            resetGame();
-            redraw = true;
+            generateLevel();
         }
 
-        if (completed && (keys & KEY_A))
+        if (keysDown & KEY_A)
         {
-            if (currentLevel < LEVELS)
-                currentLevel++;
-            else
-                currentLevel = 1;
+            if (completed)
+            {
+                if (currentLevel < LEVELS)
+                    currentLevel++;
+                else
+                    currentLevel = 1;
 
-            resetGame();
-            redraw = true;
+                generateLevel();
+            }
         }
 
-        if (keys & KEY_TOUCH)
+        if (keysDown & KEY_TOUCH)
         {
-            touchPosition touch;
-            hidTouchRead(&touch);
-            handleTouch(touch);
-            redraw = true;
+            handleTouch();
         }
 
         if (redraw)
@@ -468,5 +524,6 @@ int main(void)
     }
 
     gfxExit();
+
     return 0;
 }
