@@ -69,6 +69,7 @@ static int bestLevel = 1;
 static bool completed = false;
 static bool inMenu = true;
 static int menuPage = MENU_MAIN;
+static int selectedMenu = 0;
 
 static uint32_t rngState = 1;
 
@@ -103,11 +104,6 @@ static void rect(float x, float y, float w, float h, u32 color)
     C2D_DrawRectSolid(x,y,0.5f,w,h,color);
 }
 
-/*
- * BELANGRIJK:
- * De tekstbuffer wordt NIET hier leeggemaakt.
- * Hij wordt één keer per frame leeggemaakt in main().
- */
 static void textAt(const char *value,
                    float x, float y,
                    float scale, u32 color,
@@ -115,7 +111,11 @@ static void textAt(const char *value,
 {
     C2D_Text text;
 
-    if (!C2D_TextParse(&text,textBuffer,value))
+    const char *result =
+        C2D_TextParse(&text,textBuffer,value);
+
+    /* NULL betekent fout; niet-einde betekent buffer vol. */
+    if (result == NULL || *result != '\0')
         return;
 
     C2D_TextOptimize(&text);
@@ -127,7 +127,7 @@ static void textAt(const char *value,
 
     C2D_DrawText(
         &text,flags,
-        x,y,0.1f,
+        x,y,0.0f,
         scale,scale,color
     );
 }
@@ -175,7 +175,6 @@ static bool buildRandomRoute(int step,int x,int y)
         return false;
 
     int cross = step % CROSSES;
-
     int directions[4] = {UP,RIGHT,DOWN,LEFT};
 
     for (int i=3;i>0;i--)
@@ -208,7 +207,6 @@ static bool buildRandomRoute(int step,int x,int y)
             routeY[step]=ny;
             routeDirection[step]=direction;
             routeUsed[cross][direction]=true;
-
             return true;
         }
 
@@ -245,8 +243,7 @@ static bool generateRandomRoute(void)
         visited[routeStartY][routeStartX]=true;
         searchNodes=0;
 
-        if (buildRandomRoute(
-                0,routeStartX,routeStartY))
+        if (buildRandomRoute(0,routeStartX,routeStartY))
             return true;
     }
 
@@ -493,7 +490,6 @@ static void drawCross(int cross)
     panel(cx-43,48,86,145);
 
     char label[8];
-
     snprintf(label,sizeof(label),"%c",'A'+cross);
 
     textAt(label,cx,53,0.45f,
@@ -539,7 +535,6 @@ static void drawBottomScreen(void)
     }
 
     char stats[48];
-
     snprintf(stats,sizeof(stats),"FOUTEN: %d",mistakes);
 
     textAt(stats,160,225,0.34f,
@@ -585,17 +580,58 @@ static void drawMenuBackground(void)
 }
 
 
-/* MENU BUTTON */
+/* MENU BUTTONS */
 
 static void menuButton(float x,float y,float w,
-                       const char *label,u32 color)
+                       const char *label,u32 color,
+                       bool selected)
 {
+    if (selected)
+    {
+        rect(x-5,y-4,w+10,42,
+             C2D_RGBA(255,225,40,255));
+    }
+
     rect(x+3,y+5,w,34,C2D_RGBA(15,35,65,150));
     rect(x,y,w,34,C2D_RGBA(255,255,255,255));
     rect(x+2,y+2,w-4,30,color);
 
     textAt(label,x+w/2,y+8,0.46f,
            C2D_RGBA(255,255,255,255),true);
+}
+
+static void drawMenuCursor(float x,float y)
+{
+    rect(x,y,7,26,C2D_RGBA(255,220,40,255));
+    rect(x+7,y+5,7,16,C2D_RGBA(255,220,40,255));
+    rect(x+14,y+9,7,8,C2D_RGBA(255,220,40,255));
+}
+
+
+/* MENU ACTION */
+
+static void chooseMenuItem(int item)
+{
+    selectedMenu=item;
+
+    if (item==0)
+    {
+        currentLevel=selectedLevel;
+        inMenu=false;
+        generateLevel();
+    }
+    else if (item==1)
+    {
+        menuPage=MENU_LEVELS;
+    }
+    else if (item==2)
+    {
+        menuPage=MENU_HELP;
+    }
+    else if (item==3)
+    {
+        menuPage=MENU_RECORDS;
+    }
 }
 
 
@@ -617,13 +653,13 @@ static void drawMenu(void)
     if (menuPage==MENU_MAIN)
     {
         menuButton(105,99,190,"START GAME",
-                   C2D_RGBA(45,175,85,255));
+                   C2D_RGBA(45,175,85,255),selectedMenu==0);
 
         menuButton(105,140,190,"LEVEL SELECT",
-                   C2D_RGBA(50,125,225,255));
+                   C2D_RGBA(50,125,225,255),selectedMenu==1);
 
         menuButton(105,181,190,"HOW TO PLAY",
-                   C2D_RGBA(225,135,35,255));
+                   C2D_RGBA(225,135,35,255),selectedMenu==2);
 
         textAt("300 LEVELS",200,224,0.36f,
                C2D_RGBA(255,255,255,255),true);
@@ -634,12 +670,11 @@ static void drawMenu(void)
                C2D_RGBA(255,255,255,255),true);
 
         char levelText[32];
-
         snprintf(levelText,sizeof(levelText),
                  "LEVEL %03d",selectedLevel);
 
         menuButton(130,132,140,levelText,
-                   C2D_RGBA(45,125,225,255));
+                   C2D_RGBA(45,125,225,255),true);
 
         textAt("<       -       >",200,181,0.48f,
                C2D_RGBA(255,255,255,255),true);
@@ -696,18 +731,40 @@ static void drawMenuBottom(void)
     if (menuPage==MENU_MAIN)
     {
         menuButton(55,24,210,"START GAME",
-                   C2D_RGBA(45,175,85,255));
+                   C2D_RGBA(45,175,85,255),selectedMenu==0);
 
         menuButton(55,69,210,"LEVEL SELECT",
-                   C2D_RGBA(50,125,225,255));
+                   C2D_RGBA(50,125,225,255),selectedMenu==1);
 
         menuButton(55,114,210,"HOW TO PLAY",
-                   C2D_RGBA(225,135,35,255));
+                   C2D_RGBA(225,135,35,255),selectedMenu==2);
 
         menuButton(55,159,210,"RECORDS",
-                   C2D_RGBA(145,85,205,255));
+                   C2D_RGBA(145,85,205,255),selectedMenu==3);
 
-        textAt("TIK OP EEN MENUKEUZE",160,215,0.40f,
+        drawMenuCursor(35,28+selectedMenu*45);
+
+        textAt("KIES MET PIJLTJES OF TOUCH",
+               160,215,0.34f,
+               C2D_RGBA(255,255,255,255),true);
+    }
+    else if (menuPage==MENU_LEVELS)
+    {
+        textAt("LEVEL SELECT",160,65,0.60f,
+               C2D_RGBA(255,220,65,255),true);
+
+        char levelText[32];
+        snprintf(levelText,sizeof(levelText),
+                 "LEVEL %03d",selectedLevel);
+
+        menuButton(75,100,170,levelText,
+                   C2D_RGBA(45,125,225,255),true);
+
+        textAt("< -1       +1 >",160,155,0.45f,
+               C2D_RGBA(255,255,255,255),true);
+
+        textAt("A = SPELEN   B = TERUG",
+               160,205,0.36f,
                C2D_RGBA(255,255,255,255),true);
     }
     else
@@ -742,32 +799,28 @@ static void handleTouch(void)
             if (tx>=55 && tx<=265)
             {
                 if (ty>=24 && ty<=58)
-                {
-                    currentLevel=selectedLevel;
-                    inMenu=false;
-                    generateLevel();
-                }
+                    chooseMenuItem(0);
                 else if (ty>=69 && ty<=103)
-                {
-                    menuPage=MENU_LEVELS;
-                }
+                    chooseMenuItem(1);
                 else if (ty>=114 && ty<=148)
-                {
-                    menuPage=MENU_HELP;
-                }
+                    chooseMenuItem(2);
                 else if (ty>=159 && ty<=193)
-                {
-                    menuPage=MENU_RECORDS;
-                }
+                    chooseMenuItem(3);
             }
         }
         else if (menuPage==MENU_LEVELS)
         {
-            if (ty>=125 && ty<=175)
+            if (ty>=100 && ty<=145)
             {
                 if (tx<160 && selectedLevel>1)
                     selectedLevel--;
-
+                else if (tx>=160 && selectedLevel<LEVELS)
+                    selectedLevel++;
+            }
+            else if (ty>=180 && ty<=225)
+            {
+                if (tx<160 && selectedLevel>1)
+                    selectedLevel--;
                 else if (tx>=160 && selectedLevel<LEVELS)
                     selectedLevel++;
             }
@@ -789,13 +842,10 @@ static void handleTouch(void)
         {
             if (ty<cy-17)
                 makeMove(cross,UP);
-
             else if (ty>cy+17)
                 makeMove(cross,DOWN);
-
             else if (tx<cx-17)
                 makeMove(cross,LEFT);
-
             else if (tx>cx+17)
                 makeMove(cross,RIGHT);
 
@@ -829,7 +879,7 @@ int main(void)
     topTarget=C2D_CreateScreenTarget(GFX_TOP,GFX_LEFT);
     bottomTarget=C2D_CreateScreenTarget(GFX_BOTTOM,GFX_LEFT);
 
-    textBuffer=C2D_TextBufNew(2048);
+    textBuffer=C2D_TextBufNew(8192);
 
     if (!topTarget || !bottomTarget || !textBuffer)
     {
@@ -839,12 +889,12 @@ int main(void)
         C2D_Fini();
         C3D_Fini();
         gfxExit();
-
         return 1;
     }
 
     currentLevel=1;
     selectedLevel=1;
+    selectedMenu=0;
 
     generateLevel();
 
@@ -857,44 +907,77 @@ int main(void)
         if (pressedKeys & KEY_START)
             break;
 
-        if (pressedKeys & KEY_B)
+        if (inMenu)
         {
-            if (!inMenu)
+            if (pressedKeys & KEY_B)
             {
-                inMenu=true;
-                menuPage=MENU_MAIN;
+                if (menuPage!=MENU_MAIN)
+                    menuPage=MENU_MAIN;
             }
-            else if (menuPage!=MENU_MAIN)
-            {
-                menuPage=MENU_MAIN;
-            }
-        }
 
-        if (pressedKeys & KEY_A)
-        {
-            if (inMenu)
+            if (menuPage==MENU_MAIN)
             {
-                if (menuPage==MENU_MAIN ||
-                    menuPage==MENU_LEVELS)
+                if (pressedKeys & KEY_DOWN)
+                {
+                    selectedMenu++;
+                    if (selectedMenu>3)
+                        selectedMenu=0;
+                }
+
+                if (pressedKeys & KEY_UP)
+                {
+                    selectedMenu--;
+                    if (selectedMenu<0)
+                        selectedMenu=3;
+                }
+
+                if (pressedKeys & KEY_A)
+                    chooseMenuItem(selectedMenu);
+            }
+            else if (menuPage==MENU_LEVELS)
+            {
+                if (pressedKeys & KEY_LEFT)
+                {
+                    if (selectedLevel>1)
+                        selectedLevel--;
+                }
+
+                if (pressedKeys & KEY_RIGHT)
+                {
+                    if (selectedLevel<LEVELS)
+                        selectedLevel++;
+                }
+
+                if (pressedKeys & KEY_A)
                 {
                     currentLevel=selectedLevel;
                     inMenu=false;
                     generateLevel();
                 }
-                else
-                {
-                    menuPage=MENU_MAIN;
-                }
             }
-            else if (completed)
+            else
             {
+                if (pressedKeys & KEY_A)
+                    menuPage=MENU_MAIN;
+            }
+        }
+        else
+        {
+            if (pressedKeys & KEY_B)
+            {
+                inMenu=true;
+                menuPage=MENU_MAIN;
+            }
+
+            if (completed && (pressedKeys & KEY_A))
+            {
+                if (currentLevel>bestLevel)
+                    bestLevel=currentLevel;
+
                 if (currentLevel<LEVELS)
                     currentLevel++;
                 else
                     currentLevel=1;
-
-                if (currentLevel>bestLevel)
-                    bestLevel=currentLevel;
 
                 selectedLevel=currentLevel;
                 generateLevel();
@@ -906,12 +989,7 @@ int main(void)
 
         C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
 
-        /*
-         * BELANGRIJK:
-         * Maak de tekstbuffer één keer per frame leeg.
-         * Alle tekst op beide schermen wordt daarna
-         * in dezelfde buffer opgeslagen.
-         */
+        /* Eén buffer per frame, voor beide schermen. */
         C2D_TextBufClear(textBuffer);
 
         /* TOP SCREEN */
@@ -927,6 +1005,13 @@ int main(void)
         else
             drawTopScreen();
 
+        /*
+         * Flush vóór wisselen van render target:
+         * tekst en tekenopdrachten van het bovenste
+         * scherm worden eerst afgehandeld.
+         */
+        C2D_Flush();
+
         /* BOTTOM SCREEN */
         C2D_TargetClear(
             bottomTarget,
@@ -941,7 +1026,6 @@ int main(void)
             drawBottomScreen();
 
         C3D_FrameEnd(0);
-
         gspWaitForVBlank();
     }
 
@@ -953,3 +1037,4 @@ int main(void)
 
     return 0;
 }
+
