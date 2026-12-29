@@ -1,5 +1,6 @@
 
 #include <3ds.h>
+#include <citro2d.h>
 #include <stdio.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -17,608 +18,440 @@
 #define DOWN 2
 #define LEFT 3
 
-static const int dx[4] = { 0, 1, 0, -1 };
-static const int dy[4] = { -1, 0, 1, 0 };
+#define SCREEN_W 400
+#define SCREEN_H 240
+#define BOTTOM_W 320
 
-static const int colorRGB[COLORS][3] = {
-    {235, 65, 65},    // Rood
-    {65, 205, 95},    // Groen
-    {255, 215, 55},   // Geel
-    {65, 135, 245},   // Blauw
-    {185, 90, 225},   // Paars
-    {55, 215, 215}    // Cyaan
+#define C2D_RGBA(r,g,b,a) ((u32)(r) | ((u32)(g)<<8) | ((u32)(b)<<16) | ((u32)(a)<<24))
+
+static const int dx[4] = {0, 1, 0, -1};
+static const int dy[4] = {-1, 0, 1, 0};
+
+static const u32 palette[COLORS] = {
+    C2D_RGBA(245, 75, 85, 255),
+    C2D_RGBA(65, 195, 115, 255),
+    C2D_RGBA(255, 205, 55, 255),
+    C2D_RGBA(65, 145, 245, 255),
+    C2D_RGBA(175, 100, 230, 255),
+    C2D_RGBA(45, 205, 205, 255)
 };
 
-static PrintConsole topConsole;
-static PrintConsole bottomConsole;
+static const char *arrows[4] = {"^", ">", "v", "<"};
+
+static C3D_RenderTarget *topTarget;
+static C3D_RenderTarget *bottomTarget;
+static C2D_TextBuf textBuffer;
 
 static int boardColors[BOARD][BOARD];
 static bool removed[BOARD][BOARD];
-
-static int buttonColors[CROSSES][DIRECTIONS];
 static bool buttonUsed[CROSSES][DIRECTIONS];
-
+static int buttonColors[CROSSES][DIRECTIONS];
 static int routeTokens[MOVES];
 
-static int playerX;
-static int playerY;
-
-static int moveCount;
-static int mistakes;
-static int currentLevel;
-
+static int playerX, playerY;
+static int moveCount, mistakes, currentLevel;
 static bool completed;
-static bool redraw = true;
-
 static bool inMenu = true;
 static bool showHelp = false;
-static bool quitRequested = false;
-
-static int menuSelection = 0;
-
-static char message[100];
 
 static uint32_t rngState = 1;
 
-/* RANDOM GENERATOR */
+static const float crossX[3] = {53.0f, 160.0f, 267.0f};
+static const float crossY = 119.0f;
+static const float buttonSize = 27.0f;
+static const float buttonOffset = 34.0f;
+
+/* ---------- RANDOM ---------- */
 
 static uint32_t randomNumber(void)
 {
-    rngState ^= rngState << 13;
-    rngState ^= rngState >> 17;
-    rngState ^= rngState << 5;
-
+    uint32_t x = rngState;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    rngState = x ? x : 1;
     return rngState;
 }
 
 static int randomRange(int max)
 {
-    if (max <= 0)
-        return 0;
-
     return (int)(randomNumber() % (uint32_t)max);
 }
 
-/* KLEUREN */
+/* ---------- DRAW HELPERS ---------- */
 
-static void setColor(int color)
+static void rect(float x, float y, float w, float h, u32 color)
 {
-    if (color < 0 || color >= COLORS)
-        color = 0;
-
-    printf("\x1b[48;2;%d;%d;%dm",
-        colorRGB[color][0],
-        colorRGB[color][1],
-        colorRGB[color][2]);
+    C2D_DrawRectSolid(x, y, 0.5f, w, h, color);
 }
 
-static void resetColor(void)
+static void textAt(const char *value, float x, float y,
+                   float scale, u32 color, bool centered)
 {
-    printf("\x1b[0m");
+    C2D_Text text;
+    C2D_TextBufClear(textBuffer);
+    C2D_TextParse(&text, textBuffer, value);
+    C2D_TextOptimize(&text);
+
+    u32 flags = C2D_WithColor;
+    if (centered) flags |= C2D_AlignCenter;
+
+    C2D_DrawText(&text, flags, x, y, 0.1f,
+                 scale, scale, color);
 }
 
-static void drawColorBlock(int color)
+static void panel(float x, float y, float w, float h)
 {
-    setColor(color);
-    printf("   ");
-    resetColor();
+    rect(x + 3, y + 4, w, h, C2D_RGBA(8, 15, 35, 100));
+    rect(x, y, w, h, C2D_RGBA(27, 39, 68, 255));
+    rect(x + 2, y + 2, w - 4, h - 4, C2D_RGBA(39, 54, 88, 255));
 }
 
-static bool insideBoard(int x, int y)
+static void drawBlock(float x, float y, float size, u32 color)
 {
-    return x >= 0 && x < BOARD &&
-           y >= 0 && y < BOARD;
+    rect(x + 3, y + 5, size, size, C2D_RGBA(5, 10, 25, 100));
+    rect(x, y + 3, size, size, C2D_RGBA(20, 25, 45, 255));
+    rect(x, y, size, size, color);
+    rect(x + 3, y + 3, size - 6, 4, C2D_RGBA(255, 255, 255, 65));
+    rect(x + 3, y + size - 5, size - 6, 2,
+         C2D_RGBA(0, 0, 0, 55));
 }
 
-/* LEVEL GENERATOR */
+/* ---------- LEVEL GENERATION ---------- */
 
 static void generateLevel(void)
 {
     memset(removed, 0, sizeof(removed));
     memset(buttonUsed, 0, sizeof(buttonUsed));
 
-    rngState = 0xA341316Cu ^
-               ((uint32_t)currentLevel * 2654435761u);
-
-    if (rngState == 0)
-        rngState = 1;
+    rngState = 0xA341316Cu ^ ((uint32_t)currentLevel * 7919u);
+    if (!rngState) rngState = 1;
 
     for (int y = 0; y < BOARD; y++)
-    {
         for (int x = 0; x < BOARD; x++)
-        {
             boardColors[y][x] = randomRange(COLORS);
-        }
-    }
 
     /*
-       Route rondom het speelbord.
-
-       RIGHT x3
-       DOWN  x3
-       LEFT  x3
-       UP    x3
+       A fixed loop around the outside of the board.
+       The 12 destination squares are all different.
+       The final move returns to the starting square.
     */
+    const int routeX[MOVES] = {
+        2, 3, 4, 4, 4, 4, 3, 2, 1, 1, 1, 1
+    };
+    const int routeY[MOVES] = {
+        1, 1, 1, 2, 3, 4, 4, 4, 4, 3, 2, 1
+    };
 
-    const int directions[MOVES] = {
+    const int routeDirection[MOVES] = {
         RIGHT, RIGHT, RIGHT,
         DOWN, DOWN, DOWN,
         LEFT, LEFT, LEFT,
         UP, UP, UP
     };
 
-    int routeX[MOVES + 1];
-    int routeY[MOVES + 1];
-
-    routeX[0] = 1;
-    routeY[0] = 1;
+    playerX = 1;
+    playerY = 1;
 
     for (int i = 0; i < MOVES; i++)
     {
-        int direction = directions[i];
         int cross = i % CROSSES;
+        int direction = routeDirection[i];
+        int color = boardColors[routeY[i]][routeX[i]];
 
-        int token = cross * DIRECTIONS + direction;
-
-        routeTokens[i] = token;
-
-        routeX[i + 1] =
-            routeX[i] + dx[direction];
-
-        routeY[i + 1] =
-            routeY[i] + dy[direction];
+        routeTokens[i] = cross * DIRECTIONS + direction;
+        buttonColors[cross][direction] = color;
     }
-
-    for (int i = 0; i < MOVES; i++)
-    {
-        int token = routeTokens[i];
-
-        int cross = token / DIRECTIONS;
-        int direction = token % DIRECTIONS;
-
-        int x = routeX[i + 1];
-        int y = routeY[i + 1];
-
-        int color = randomRange(COLORS);
-
-        if (insideBoard(x, y))
-        {
-            boardColors[y][x] = color;
-            buttonColors[cross][direction] = color;
-        }
-    }
-
-    playerX = routeX[0];
-    playerY = routeY[0];
 
     moveCount = 0;
     mistakes = 0;
     completed = false;
-
-    strcpy(message, "Veel succes!");
-
-    redraw = true;
 }
 
-/* SPELERBEWEGING */
+/* ---------- GAME LOGIC ---------- */
 
 static void makeMove(int cross, int direction)
 {
-    if (completed || inMenu)
-        return;
+    if (inMenu || completed) return;
+    if (cross < 0 || cross >= CROSSES) return;
+    if (direction < 0 || direction >= DIRECTIONS) return;
+    if (buttonUsed[cross][direction]) return;
 
-    if (cross < 0 || cross >= CROSSES)
-        return;
+    int token = cross * DIRECTIONS + direction;
 
-    if (direction < 0 || direction >= DIRECTIONS)
-        return;
-
-    if (buttonUsed[cross][direction])
-    {
-        strcpy(message, "Deze knop is al gebruikt!");
-        redraw = true;
-        return;
-    }
-
-    if (moveCount >= MOVES)
-        return;
-
-    int selectedToken =
-        cross * DIRECTIONS + direction;
-
-    int expectedToken = routeTokens[moveCount];
-
-    if (selectedToken != expectedToken)
+    if (moveCount >= MOVES || routeTokens[moveCount] != token)
     {
         mistakes++;
-        strcpy(message, "Probeer een andere richting!");
-        redraw = true;
         return;
     }
 
     int nx = playerX + dx[direction];
     int ny = playerY + dy[direction];
 
-    if (!insideBoard(nx, ny))
+    if (nx < 0 || nx >= BOARD || ny < 0 || ny >= BOARD)
     {
         mistakes++;
-        strcpy(message, "Dat vakje is buiten het bord!");
-        redraw = true;
         return;
     }
 
-    int selectedColor = buttonColors[cross][direction];
-    int tileColor = boardColors[ny][nx];
-
-    if (selectedColor != tileColor)
+    if (boardColors[ny][nx] != buttonColors[cross][direction])
     {
         mistakes++;
-        strcpy(message, "De kleur klopt niet!");
-        redraw = true;
         return;
     }
 
-    // Oude positie verdwijnt.
+    buttonUsed[cross][direction] = true;
     removed[playerY][playerX] = true;
 
-    // Gebruikte knop verdwijnt.
-    buttonUsed[cross][direction] = true;
-
-    // Speler verplaatsen.
     playerX = nx;
     playerY = ny;
-
     moveCount++;
 
     if (moveCount >= MOVES)
     {
         completed = true;
-
-        // Speler blijft zichtbaar op het eindvakje.
         removed[playerY][playerX] = false;
-
-        strcpy(message, "LEVEL VOLTOOID!");
     }
-    else
-    {
-        strcpy(message, "Goed gedaan!");
-    }
-
-    redraw = true;
 }
 
-/* SPEELBORD */
+/* ---------- TOP SCREEN ---------- */
 
 static void drawTopScreen(void)
 {
-    consoleSelect(&topConsole);
-    consoleClear();
+    rect(0, 0, 400, 240, C2D_RGBA(19, 28, 52, 255));
 
-    printf("\n");
-    printf("          COLOR CROSS\n");
-    printf("     =====================\n\n");
+    /* Decorative background */
+    for (int i = 0; i < 10; i++)
+        rect((float)(i * 43), 0, 1, 240,
+             C2D_RGBA(255, 255, 255, 10));
 
-    printf("  LEVEL       %d / %d\n",
-        currentLevel, LEVELS);
+    textAt("COLOR CROSS", 200, 8, 0.72f,
+           C2D_RGBA(255, 255, 255, 255), true);
 
-    printf("  VOORTGANG   %d / %d\n",
-        moveCount, MOVES);
+    char info[64];
+    snprintf(info, sizeof(info), "LEVEL %03d / %03d",
+             currentLevel, LEVELS);
+    textAt(info, 200, 37, 0.48f,
+           C2D_RGBA(180, 205, 245, 255), true);
 
-    printf("  FOUTEN      %d\n\n", mistakes);
+    panel(64, 65, 272, 153);
 
-    printf("          SPEELBORD\n\n");
+    const float tile = 27.0f;
+    const float gap = 7.0f;
+    const float startX = 97.0f;
+    const float startY = 78.0f;
 
     for (int y = 0; y < BOARD; y++)
     {
-        printf("       ");
-
         for (int x = 0; x < BOARD; x++)
         {
+            float px = startX + x * (tile + gap);
+            float py = startY + y * (tile + gap);
+
+            if (removed[y][x])
+            {
+                rect(px, py, tile, tile,
+                     C2D_RGBA(18, 25, 42, 255));
+                continue;
+            }
+
+            drawBlock(px, py, tile, palette[boardColors[y][x]]);
+
             if (x == playerX && y == playerY)
             {
-                // Speler op een gekleurd vakje.
-                setColor(boardColors[y][x]);
-                printf(" @ ");
-                resetColor();
+                rect(px + 7, py + 7, 13, 13,
+                     C2D_RGBA(255, 255, 255, 255));
+                rect(px + 10, py + 10, 7, 7,
+                     C2D_RGBA(30, 40, 65, 255));
             }
-            else if (removed[y][x])
-            {
-                printf("   ");
-            }
-            else
-            {
-                drawColorBlock(boardColors[y][x]);
-            }
-
-            printf(" ");
         }
-
-        printf("\n\n");
     }
 
-    printf("\n");
+    snprintf(info, sizeof(info), "STAPPEN  %02d / %02d",
+             moveCount, MOVES);
+    textAt(info, 200, 224, 0.40f,
+           C2D_RGBA(220, 230, 250, 255), true);
 
     if (completed)
     {
-        printf("      *** GEWONNEN! ***\n");
-        printf("        Druk op A\n");
-    }
-    else
-    {
-        printf("       @ = SPELER\n");
-        printf("     VOLG DE KLEUREN!\n");
+        panel(108, 91, 184, 60);
+        textAt("LEVEL VOLTOOID!", 200, 101, 0.58f,
+               C2D_RGBA(255, 225, 75, 255), true);
+        textAt("Druk op A voor verder", 200, 128, 0.38f,
+               C2D_RGBA(255, 255, 255, 255), true);
     }
 }
 
-/* RICHTINGSKNOP */
+/* ---------- BOTTOM SCREEN ---------- */
 
-static void drawButton(int cross, int direction, char symbol)
+static void drawDirectionButton(float cx, float cy,
+                                int cross, int direction)
 {
-    if (buttonUsed[cross][direction])
-    {
-        printf("   ");
-        return;
-    }
+    if (buttonUsed[cross][direction]) return;
 
-    setColor(buttonColors[cross][direction]);
+    float x = cx - buttonSize / 2;
+    float y = cy - buttonSize / 2;
 
-    // Witte pijl op gekleurde achtergrond.
-    printf("\x1b[38;2;255;255;255m");
-    printf(" %c ", symbol);
+    u32 color = palette[buttonColors[cross][direction]];
 
-    resetColor();
+    rect(x + 2, y + 4, buttonSize, buttonSize,
+         C2D_RGBA(0, 0, 0, 100));
+    rect(x, y + 2, buttonSize, buttonSize,
+         C2D_RGBA(15, 22, 40, 255));
+    rect(x, y, buttonSize, buttonSize, color);
+    rect(x + 3, y + 3, buttonSize - 6, 3,
+         C2D_RGBA(255, 255, 255, 85));
+
+    textAt(arrows[direction], cx, cy - 10, 0.55f,
+           C2D_RGBA(255, 255, 255, 255), true);
 }
-
-/* KLEINE KRUISBEDIENING */
 
 static void drawCross(int cross)
 {
-    printf("     ");
+    float cx = crossX[cross];
+    float cy = crossY;
 
-    // Boven
-    drawButton(cross, UP, '^');
+    /* Separate background for each cross */
+    panel(cx - 43, 48, 86, 145);
 
-    printf("     ");
+    char label[8];
+    snprintf(label, sizeof(label), "%c", 'A' + cross);
+    textAt(label, cx, 53, 0.45f,
+           C2D_RGBA(255, 225, 100, 255), true);
 
-    // Links en rechts
-    printf("\n     ");
+    /* Small neutral center hub */
+    C2D_DrawCircleSolid(cx, cy, 0.4f, 11,
+                        C2D_RGBA(75, 90, 120, 255));
+    C2D_DrawCircleSolid(cx, cy, 0.3f, 5,
+                        C2D_RGBA(180, 195, 220, 255));
 
-    drawButton(cross, LEFT, '<');
-
-    printf("       ");
-
-    drawButton(cross, RIGHT, '>');
-
-    printf("\n     ");
-
-    // Onder
-    drawButton(cross, DOWN, 'v');
-
-    printf("\n");
+    drawDirectionButton(cx, cy - buttonOffset, cross, UP);
+    drawDirectionButton(cx + buttonOffset, cy, cross, RIGHT);
+    drawDirectionButton(cx, cy + buttonOffset, cross, DOWN);
+    drawDirectionButton(cx - buttonOffset, cy, cross, LEFT);
 }
-
-/* TOUCHSCREEN */
 
 static void drawBottomScreen(void)
 {
-    consoleSelect(&bottomConsole);
-    consoleClear();
+    rect(0, 0, 320, 240, C2D_RGBA(17, 26, 48, 255));
 
-    printf("\n");
-    printf("       KLEURBEDIENING\n");
-    printf("    =====================\n\n");
+    textAt("KIES EEN KLEURKNOP", 160, 10, 0.55f,
+           C2D_RGBA(255, 255, 255, 255), true);
 
-    printf("   KRUIS 1       KRUIS 2       KRUIS 3\n\n");
+    drawCross(0);
+    drawCross(1);
+    drawCross(2);
 
-    // Bovenste knoppen van alle kruizen.
-    printf("     ");
+    if (completed)
+        textAt("KLAAR! DRUK OP A", 160, 207, 0.42f,
+               C2D_RGBA(255, 225, 75, 255), true);
+    else
+        textAt("Tik op de passende richting", 160, 207, 0.38f,
+               C2D_RGBA(190, 210, 240, 255), true);
 
-    for (int c = 0; c < CROSSES; c++)
-    {
-        drawButton(c, UP, '^');
-        printf("          ");
-    }
-
-    printf("\n\n");
-
-    // Linker- en rechterknoppen.
-    for (int c = 0; c < CROSSES; c++)
-    {
-        drawButton(c, LEFT, '<');
-        printf("       ");
-        drawButton(c, RIGHT, '>');
-        printf("   ");
-    }
-
-    printf("\n\n");
-
-    // Onderste knoppen.
-    printf("     ");
-
-    for (int c = 0; c < CROSSES; c++)
-    {
-        drawButton(c, DOWN, 'v');
-        printf("          ");
-    }
-
-    printf("\n\n");
-
-    printf("------------------------------\n");
-    printf("%s\n", message);
-
-    printf("\n");
-    printf("Tik op een gekleurde pijl.\n");
-    printf("B = Opnieuw\n");
-    printf("START = Afsluiten\n");
+    char stats[48];
+    snprintf(stats, sizeof(stats), "FOUTEN: %d", mistakes);
+    textAt(stats, 160, 225, 0.34f,
+           C2D_RGBA(145, 165, 200, 255), true);
 }
 
-/* HOOFDMENU */
+/* ---------- MENU ---------- */
 
 static void drawMenu(void)
 {
-    consoleSelect(&topConsole);
-    consoleClear();
+    rect(0, 0, 400, 240, C2D_RGBA(19, 28, 52, 255));
 
-    printf("\n\n");
-    printf("       COLOR CROSS\n");
-    printf("    ===================\n\n");
+    textAt("COLOR CROSS", 200, 42, 1.15f,
+           C2D_RGBA(255, 220, 75, 255), true);
 
-    printf("       * SPEEL HET SPEL *\n\n");
+    textAt("KLEUREN • RICHTINGEN • PUZZELS", 200, 85, 0.45f,
+           C2D_RGBA(220, 235, 255, 255), true);
 
-    if (menuSelection == 0)
-        printf("      > START SPEL <\n");
-    else
-        printf("        START SPEL\n");
+    panel(92, 116, 216, 48);
+    textAt("DRUK OP A OM TE STARTEN", 200, 130, 0.48f,
+           C2D_RGBA(255, 255, 255, 255), true);
 
-    if (menuSelection == 1)
-        printf("      > SPELUITLEG <\n");
-    else
-        printf("        SPELUITLEG\n");
+    textAt("300 LEVELS", 200, 183, 0.48f,
+           C2D_RGBA(100, 220, 170, 255), true);
 
-    if (menuSelection == 2)
-        printf("      > AFSLUITEN <\n");
-    else
-        printf("        AFSLUITEN\n");
-
-    consoleSelect(&bottomConsole);
-    consoleClear();
-
-    printf("\n\n");
-    printf("       COLOR CROSS\n\n");
-
-    if (showHelp)
-    {
-        printf("  HOE SPEEL JE?\n\n");
-        printf("  1. Kijk naar het volgende\n");
-        printf("     gekleurde vakje.\n\n");
-        printf("  2. Kies een pijl met\n");
-        printf("     dezelfde kleur.\n\n");
-        printf("  3. De gebruikte pijl\n");
-        printf("     verdwijnt daarna.\n\n");
-        printf("  4. Maak alle 12 zetten.\n\n");
-        printf("  B = TERUG");
-    }
-    else
-    {
-        printf("  Kies een optie met\n");
-        printf("  OMHOOG en OMLAAG.\n\n");
-        printf("  A = BEVESTIGEN\n\n");
-        printf("  START = AFSLUITEN\n\n");
-        printf("  Veel plezier!");
-    }
+    textAt("B = MENU / TERUG", 200, 213, 0.35f,
+           C2D_RGBA(165, 185, 220, 255), true);
 }
 
-/* MENU BEDIENING */
-
-static void handleMenuInput(u32 keys)
-{
-    if (showHelp)
-    {
-        if (keys & KEY_B)
-        {
-            showHelp = false;
-            redraw = true;
-        }
-
-        return;
-    }
-
-    if (keys & KEY_UP)
-    {
-        menuSelection--;
-
-        if (menuSelection < 0)
-            menuSelection = 2;
-
-        redraw = true;
-    }
-
-    if (keys & KEY_DOWN)
-    {
-        menuSelection++;
-
-        if (menuSelection > 2)
-            menuSelection = 0;
-
-        redraw = true;
-    }
-
-    if (keys & KEY_A)
-    {
-        if (menuSelection == 0)
-        {
-            inMenu = false;
-            currentLevel = 1;
-            generateLevel();
-        }
-        else if (menuSelection == 1)
-        {
-            showHelp = true;
-            redraw = true;
-        }
-        else
-        {
-            quitRequested = true;
-        }
-    }
-}
-
-/* TOUCHSCREEN BEDIENING */
+/* ---------- TOUCH ---------- */
 
 static void handleTouch(void)
 {
-    if (completed || inMenu)
-        return;
+    if (inMenu) return;
+    if (completed) return;
 
     touchPosition touch;
     hidTouchRead(&touch);
 
-    int x = touch.px;
-    int y = touch.py;
+    float tx = (float)touch.px;
+    float ty = (float)touch.py;
 
-    if (x >= 320 || y >= 240)
-        return;
-
-    int cross = (x * CROSSES) / 320;
-
-    if (cross < 0 || cross >= CROSSES)
-        return;
-
-    int direction;
-
-    if (y < 85)
+    for (int cross = 0; cross < CROSSES; cross++)
     {
-        direction = UP;
-    }
-    else if (y >= 155)
-    {
-        direction = DOWN;
-    }
-    else
-    {
-        int localX = x % (320 / CROSSES);
+        float cx = crossX[cross];
+        float cy = crossY;
 
-        if (localX < (320 / CROSSES) / 2)
-            direction = LEFT;
-        else
-            direction = RIGHT;
-    }
+        if (tx >= cx - 43 && tx <= cx + 43 &&
+            ty >= 48 && ty <= 193)
+        {
+            if (ty < cy - 17)
+                makeMove(cross, UP);
+            else if (ty > cy + 17)
+                makeMove(cross, DOWN);
+            else if (tx < cx - 17)
+                makeMove(cross, LEFT);
+            else if (tx > cx + 17)
+                makeMove(cross, RIGHT);
 
-    makeMove(cross, direction);
+            return;
+        }
+    }
 }
 
-/* MAIN */
+/* ---------- MAIN ---------- */
 
 int main(void)
 {
     gfxInitDefault();
 
-    consoleInit(GFX_TOP, &topConsole);
-    consoleInit(GFX_BOTTOM, &bottomConsole);
+    if (!C3D_Init(C3D_DEFAULT_CMDBUF_SIZE))
+    {
+        gfxExit();
+        return 1;
+    }
+
+    if (!C2D_Init(C2D_DEFAULT_MAX_OBJECTS))
+    {
+        C3D_Fini();
+        gfxExit();
+        return 1;
+    }
+
+    C2D_Prepare();
+
+    topTarget = C2D_CreateScreenTarget(GFX_TOP, GFX_LEFT);
+    bottomTarget = C2D_CreateScreenTarget(GFX_BOTTOM, GFX_LEFT);
+
+    textBuffer = C2D_TextBufNew(2048);
+
+    if (!topTarget || !bottomTarget || !textBuffer)
+    {
+        if (textBuffer) C2D_TextBufDelete(textBuffer);
+        C2D_Fini();
+        C3D_Fini();
+        gfxExit();
+        return 1;
+    }
 
     currentLevel = 1;
+    generateLevel();
 
-    while (aptMainLoop() && !quitRequested)
+    while (aptMainLoop())
     {
         hidScanInput();
 
@@ -627,54 +460,62 @@ int main(void)
         if (pressedKeys & KEY_START)
             break;
 
-        if (inMenu)
+        if (pressedKeys & KEY_B)
         {
-            handleMenuInput(pressedKeys);
-        }
-        else
-        {
-            if (pressedKeys & KEY_B)
-            {
-                generateLevel();
-            }
-
-            if ((pressedKeys & KEY_A) && completed)
-            {
-                if (currentLevel < LEVELS)
-                    currentLevel++;
-                else
-                    currentLevel = 1;
-
-                generateLevel();
-            }
-
-            if (pressedKeys & KEY_TOUCH)
-            {
-                handleTouch();
-            }
+            if (inMenu)
+                inMenu = false;
+            else
+                inMenu = true;
         }
 
-        if (redraw)
+        if (pressedKeys & KEY_A)
         {
             if (inMenu)
             {
-                drawMenu();
+                inMenu = false;
+                generateLevel();
             }
-            else
+            else if (completed)
             {
-                drawTopScreen();
-                drawBottomScreen();
+                currentLevel++;
+                if (currentLevel > LEVELS)
+                    currentLevel = 1;
+                generateLevel();
             }
-
-            gfxFlushBuffers();
-            gfxSwapBuffers();
-
-            redraw = false;
         }
 
+        if (pressedKeys & KEY_TOUCH)
+            handleTouch();
+
+        C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
+
+        C2D_SceneBegin(topTarget);
+        if (inMenu)
+            drawMenu();
+        else
+            drawTopScreen();
+
+        C2D_SceneBegin(bottomTarget);
+        if (inMenu)
+        {
+            rect(0, 0, 320, 240, C2D_RGBA(17, 26, 48, 255));
+            textAt("COLOR CROSS", 160, 65, 0.75f,
+                   C2D_RGBA(255, 220, 75, 255), true);
+            textAt("Gebruik A om te starten", 160, 112, 0.45f,
+                   C2D_RGBA(255, 255, 255, 255), true);
+            textAt("START = afsluiten", 160, 185, 0.38f,
+                   C2D_RGBA(165, 185, 220, 255), true);
+        }
+        else
+            drawBottomScreen();
+
+        C3D_FrameEnd();
         gspWaitForVBlank();
     }
 
+    C2D_TextBufDelete(textBuffer);
+    C2D_Fini();
+    C3D_Fini();
     gfxExit();
 
     return 0;
