@@ -33,7 +33,7 @@ ASFLAGS := -g $(ARCH)
 
 LDFLAGS := -specs=3dsx.specs -g $(ARCH)
 
-LIBS := -lctru -lm
+LIBS := -lcitro2d -lcitro3d -lctru -lm
 
 LIBDIRS := $(CTRULIB)
 
