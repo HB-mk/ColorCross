@@ -3,7 +3,7 @@
 NO_SMDH := 1
 
 ifeq ($(strip $(DEVKITARM)),)
-$(error Please set DEVKITARM in your environment)
+$(error Please set DEVKITARM)
 endif
 
 TOPDIR ?= $(CURDIR)
