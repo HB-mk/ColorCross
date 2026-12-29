@@ -3,7 +3,6 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
-#include <stdlib.h>
 
 #define BOARD 5
 #define COLORS 6
@@ -17,13 +16,8 @@
 #define DOWN 2
 #define LEFT 3
 
-static const int dx[DIRECTIONS] = { 0, 1, 0, -1 };
-static const int dy[DIRECTIONS] = { -1, 0, 1, 0 };
-
-static const char *colorNames[COLORS] = {
-    "ROOD", "GROEN", "GEEL",
-    "BLAUW", "PAARS", "CYAAN"
-};
+static const int dx[4] = { 0, 1, 0, -1 };
+static const int dy[4] = { -1, 0, 1, 0 };
 
 static const char colorLetters[COLORS] = {
     'R', 'G', 'Y', 'B', 'P', 'C'
@@ -52,9 +46,7 @@ static char message[100];
 
 static uint32_t rngState = 1;
 
-/* -------------------------------------------------- */
-/* RANDOM                                               */
-/* -------------------------------------------------- */
+/* RANDOM GENERATOR */
 
 static uint32_t randomNumber(void)
 {
@@ -73,9 +65,7 @@ static int randomRange(int max)
     return (int)(randomNumber() % (uint32_t)max);
 }
 
-/* -------------------------------------------------- */
-/* GAME HELPERS                                         */
-/* -------------------------------------------------- */
+/* BOARD HELPERS */
 
 static bool insideBoard(int x, int y)
 {
@@ -91,9 +81,7 @@ static char colorLetter(int color)
     return colorLetters[color];
 }
 
-/* -------------------------------------------------- */
-/* LEVEL GENERATION                                     */
-/* -------------------------------------------------- */
+/* LEVEL GENERATOR */
 
 static void generateLevel(void)
 {
@@ -105,8 +93,6 @@ static void generateLevel(void)
     if (rngState == 0)
         rngState = 1;
 
-    /* Fill the board with random colors. */
-
     for (int y = 0; y < BOARD; y++)
     {
         for (int x = 0; x < BOARD; x++)
@@ -116,14 +102,12 @@ static void generateLevel(void)
     }
 
     /*
-       Fixed route around the outside of the board:
+       Fixed route around the board.
 
-       (1,1) -> right -> right -> right
-       down -> down -> down
-       left -> left -> left
-       up -> up -> up
-
-       Every direction is used three times.
+       RIGHT x3
+       DOWN  x3
+       LEFT  x3
+       UP    x3
     */
 
     const int directions[MOVES] = {
@@ -139,12 +123,9 @@ static void generateLevel(void)
     routeX[0] = 1;
     routeY[0] = 1;
 
-    /* Build the route and assign the twelve buttons. */
-
     for (int i = 0; i < MOVES; i++)
     {
         int direction = directions[i];
-
         int cross = i % CROSSES;
 
         int token = cross * DIRECTIONS + direction;
@@ -154,11 +135,6 @@ static void generateLevel(void)
         routeX[i + 1] = routeX[i] + dx[direction];
         routeY[i + 1] = routeY[i] + dy[direction];
     }
-
-    /*
-       Give each destination tile a color.
-       The matching button receives the same color.
-    */
 
     for (int i = 0; i < MOVES; i++)
     {
@@ -186,17 +162,12 @@ static void generateLevel(void)
     mistakes = 0;
     completed = false;
 
-    strcpy(
-        message,
-        "Volg de kleuren en gebruik alle richtingen!"
-    );
+    strcpy(message, "Volg de kleuren!");
 
     redraw = true;
 }
 
-/* -------------------------------------------------- */
-/* MOVEMENT                                             */
-/* -------------------------------------------------- */
+/* GAME MOVEMENT */
 
 static void makeMove(int cross, int direction)
 {
@@ -209,19 +180,18 @@ static void makeMove(int cross, int direction)
     if (direction < 0 || direction >= DIRECTIONS)
         return;
 
+    if (moveCount >= MOVES)
+        return;
+
     int expectedToken = routeTokens[moveCount];
 
     int selectedToken =
         cross * DIRECTIONS + direction;
 
-    /* Only the expected button can be used. */
-
     if (selectedToken != expectedToken)
     {
         mistakes++;
-
         strcpy(message, "Verkeerde richting!");
-
         redraw = true;
         return;
     }
@@ -232,9 +202,7 @@ static void makeMove(int cross, int direction)
     if (!insideBoard(nx, ny))
     {
         mistakes++;
-
-        strcpy(message, "Je kunt daar niet heen!");
-
+        strcpy(message, "Buiten het speelbord!");
         redraw = true;
         return;
     }
@@ -242,23 +210,15 @@ static void makeMove(int cross, int direction)
     int selectedColor = buttonColors[cross][direction];
     int tileColor = boardColors[ny][nx];
 
-    /* The button color must match the next tile. */
-
     if (selectedColor != tileColor)
     {
         mistakes++;
-
-        strcpy(message, "De kleur klopt niet!");
-
+        strcpy(message, "Verkeerde kleur!");
         redraw = true;
         return;
     }
 
-    /* Remove the tile we are leaving. */
-
     removed[playerY][playerX] = true;
-
-    /* Move the player. */
 
     playerX = nx;
     playerY = ny;
@@ -269,11 +229,7 @@ static void makeMove(int cross, int direction)
     {
         completed = true;
 
-        /*
-           The route returns to its starting tile.
-           Restore that tile so the player is visible.
-        */
-
+        /* Restore the starting tile at the end of the route. */
         removed[playerY][playerX] = false;
 
         strcpy(message, "LEVEL VOLTOOID! Druk op A.");
@@ -286,9 +242,7 @@ static void makeMove(int cross, int direction)
     redraw = true;
 }
 
-/* -------------------------------------------------- */
-/* TOP SCREEN                                           */
-/* -------------------------------------------------- */
+/* TOP SCREEN */
 
 static void drawTopScreen(void)
 {
@@ -300,13 +254,7 @@ static void drawTopScreen(void)
     printf("       ----------------\n\n");
 
     printf("  LEVEL: %d / %d\n", currentLevel, LEVELS);
-
-    printf(
-        "  VOORTGANG: %d / %d\n",
-        moveCount,
-        MOVES
-    );
-
+    printf("  VOORTGANG: %d / %d\n", moveCount, MOVES);
     printf("  FOUTEN: %d\n\n", mistakes);
 
     printf("       SPEELBORD\n\n");
@@ -327,10 +275,7 @@ static void drawTopScreen(void)
             }
             else
             {
-                printf(
-                    "[%c]",
-                    colorLetter(boardColors[y][x])
-                );
+                printf("[%c]", colorLetter(boardColors[y][x]));
             }
         }
 
@@ -342,8 +287,7 @@ static void drawTopScreen(void)
     if (completed)
     {
         printf("       LEVEL VOLTOOID!\n");
-        printf("       Druk op A voor\n");
-        printf("       het volgende level.\n");
+        printf("       Druk op A.\n");
     }
     else
     {
@@ -352,9 +296,7 @@ static void drawTopScreen(void)
     }
 }
 
-/* -------------------------------------------------- */
-/* BOTTOM SCREEN                                        */
-/* -------------------------------------------------- */
+/* BOTTOM SCREEN */
 
 static void drawBottomScreen(void)
 {
@@ -387,19 +329,16 @@ static void drawBottomScreen(void)
     }
 
     printf("------------------------------\n");
-
     printf("%s\n", message);
 
     printf("\n");
-
     printf("Tik op een kruis en richting.\n");
     printf("A = Volgend level\n");
     printf("B = Opnieuw beginnen\n");
+    printf("START = Afsluiten\n");
 }
 
-/* -------------------------------------------------- */
-/* TOUCHSCREEN                                          */
-/* -------------------------------------------------- */
+/* TOUCHSCREEN */
 
 static void handleTouch(void)
 {
@@ -407,19 +346,13 @@ static void handleTouch(void)
         return;
 
     touchPosition touch;
-
     hidTouchRead(&touch);
 
     int x = touch.px;
     int y = touch.py;
 
-    if (x < 0 || x >= 320 ||
-        y < 0 || y >= 240)
-    {
+    if (x >= 320 || y >= 240)
         return;
-    }
-
-    /* Select one of the three crosses. */
 
     int cross = (x * CROSSES) / 320;
 
@@ -428,15 +361,6 @@ static void handleTouch(void)
 
     if (cross >= CROSSES)
         cross = CROSSES - 1;
-
-    /*
-       Divide the touchscreen into four directions:
-
-       Top    = UP
-       Right  = RIGHT
-       Bottom = DOWN
-       Left   = LEFT
-    */
 
     int direction;
 
@@ -461,9 +385,7 @@ static void handleTouch(void)
     makeMove(cross, direction);
 }
 
-/* -------------------------------------------------- */
-/* MAIN                                                 */
-/* -------------------------------------------------- */
+/* MAIN */
 
 int main(void)
 {
@@ -474,7 +396,6 @@ int main(void)
 
     currentLevel = 1;
 
-    resetGame:
     generateLevel();
 
     while (aptMainLoop())
