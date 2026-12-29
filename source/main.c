@@ -52,7 +52,6 @@ static int playerX, playerY;
 static int moveCount, mistakes, currentLevel;
 static bool completed;
 static bool inMenu = true;
-static bool showHelp = false;
 
 static uint32_t rngState = 1;
 
@@ -509,7 +508,7 @@ int main(void)
         else
             drawBottomScreen();
 
-        C3D_FrameEnd();
+        C3D_FrameEnd(0);
         gspWaitForVBlank();
     }
 
