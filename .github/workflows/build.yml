@@ -1,0 +1,26 @@
+name: Build Color Cross
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    container:
+      image: devkitpro/devkitarm
+      options: --user 1001
+
+    steps:
+      - name: Get source code
+        uses: actions/checkout@v4
+
+      - name: Build Color Cross
+        run: make -j2
+
+      - name: Upload 3DSX
+        uses: actions/upload-artifact@v4
+        with:
+          name: ColorCross-3DSX
+          path: ColorCross.3dsx
