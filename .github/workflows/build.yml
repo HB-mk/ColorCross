@@ -1,3 +1,4 @@
+
 name: Build Color Cross
 
 on:
@@ -7,14 +8,15 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
-
     container:
       image: devkitpro/devkitarm
-      options: --user 1001
 
     steps:
       - name: Get source code
         uses: actions/checkout@v4
+
+      - name: Install Citro2D
+        run: dkp-pacman -S --noconfirm citro2d
 
       - name: Build Color Cross
         run: make -j2
