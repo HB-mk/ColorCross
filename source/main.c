@@ -1,3 +1,4 @@
+
 #include <3ds.h>
 #include <stdio.h>
 #include <stdbool.h>
@@ -102,7 +103,7 @@ static void generateLevel(void)
     }
 
     /*
-       Fixed route around the board.
+       Fixed route around the board:
 
        RIGHT x3
        DOWN  x3
@@ -229,7 +230,6 @@ static void makeMove(int cross, int direction)
     {
         completed = true;
 
-        /* Restore the starting tile at the end of the route. */
         removed[playerY][playerX] = false;
 
         strcpy(message, "LEVEL VOLTOOID! Druk op A.");
@@ -402,17 +402,19 @@ int main(void)
     {
         hidScanInput();
 
-        u32 keysDown = hidKeysDown();
+        /* Use pressedKeys, not keysDown. */
 
-        if (keysDown & KEY_START)
+        u32 pressedKeys = hidKeysDown();
+
+        if (pressedKeys & KEY_START)
             break;
 
-        if (keysDown & KEY_B)
+        if (pressedKeys & KEY_B)
         {
             generateLevel();
         }
 
-        if (keysDown & KEY_A)
+        if (pressedKeys & KEY_A)
         {
             if (completed)
             {
@@ -425,7 +427,7 @@ int main(void)
             }
         }
 
-        if (keysDown & KEY_TOUCH)
+        if (pressedKeys & KEY_TOUCH)
         {
             handleTouch();
         }
