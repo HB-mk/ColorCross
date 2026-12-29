@@ -1,7 +1,8 @@
+
 .SUFFIXES:
 
 ifeq ($(strip $(DEVKITARM)),)
-$(error Please set DEVKITARM in your environment)
+$(error Please set DEVKITARM)
 endif
 
 TOPDIR ?= $(CURDIR)
@@ -13,11 +14,12 @@ BUILD := build
 SOURCES := source
 DATA :=
 INCLUDES :=
+GRAPHICS :=
+GFXBUILD := $(BUILD)
 
 APP_TITLE := Color Cross
 APP_DESCRIPTION := A colorful direction puzzle game
 APP_AUTHOR := HB-mk
-ICON := icon.png
 
 ARCH := -march=armv6k -mtune=mpcore -mfloat-abi=hard -mtp=soft
 
@@ -28,7 +30,6 @@ CFLAGS += $(INCLUDE) -D__3DS__
 
 CXXFLAGS := $(CFLAGS) -fno-rtti -fno-exceptions -std=gnu++11
 ASFLAGS := -g $(ARCH)
-
 LDFLAGS := -specs=3dsx.specs -g $(ARCH)
 
 LIBS := -lctru -lm
@@ -54,9 +55,23 @@ export INCLUDE := $(foreach dir,$(INCLUDES),-I$(CURDIR)/$(dir)) \
 
 export LIBPATHS := $(foreach dir,$(LIBDIRS),-L$(dir)/lib)
 
-export _3DSXDEPS := $(OUTPUT).smdh
+export _3DSXDEPS := $(if $(NO_SMDH),,$(OUTPUT).smdh)
+
+icons := $(wildcard *.png)
+
+ifeq ($(strip $(ICON)),)
+ifneq (,$(findstring ColorCross.png,$(icons)))
+export APP_ICON := $(TOPDIR)/ColorCross.png
+else ifneq (,$(findstring icon.png,$(icons)))
+export APP_ICON := $(TOPDIR)/icon.png
+endif
+else
+export APP_ICON := $(TOPDIR)/$(ICON)
+endif
+
+ifeq ($(strip $(NO_SMDH)),)
 export _3DSXFLAGS += --smdh=$(CURDIR)/$(TARGET).smdh
-export APP_ICON := $(CURDIR)/$(ICON)
+endif
 
 .PHONY: all clean
 
@@ -77,9 +92,9 @@ else
 export LD := $(CXX)
 endif
 
-$(OUTPUT).3dsx: $(OUTPUT).elf $(OUTPUT).smdh
+$(OUTPUT).3dsx: $(OUTPUT).elf $(_3DSXDEPS)
 
-$(OFILES_SOURCES): 
+$(OFILES_SOURCES):
 
 $(OUTPUT).elf: $(OFILES)
 
